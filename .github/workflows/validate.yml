@@ -9,17 +9,121 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - id: checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - id: python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Check Python syntax
+        id: syntax
         run: python -m compileall -q scripts tests
       - name: Run regression tests
+        id: regression
         run: python -m unittest discover -s tests -p "test_*.py" -v
       - name: Validate package and skills
+        id: structure
         run: python scripts/validate_plugin.py
       - name: Build package
+        id: package
         run: python scripts/package_plugin.py
+      - name: Record failure evidence
+        if: ${{ failure() && !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          PYTHON_OUTCOME: ${{ steps.python.outcome }}
+          SYNTAX_OUTCOME: ${{ steps.syntax.outcome }}
+          REGRESSION_OUTCOME: ${{ steps.regression.outcome }}
+          STRUCTURE_OUTCOME: ${{ steps.structure.outcome }}
+          PACKAGE_OUTCOME: ${{ steps.package.outcome }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -I -S - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          # Only fixed categories and validated GitHub identifiers are reportable.
+          # No raw logs, event bodies, credentials, branch names or source excerpts.
+          repo = "Asbabillail/atlas-engineering-intelligence"
+          event = os.environ.get("GITHUB_EVENT_NAME", "")
+          run = os.environ.get("GITHUB_RUN_ID", "")
+          attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+          sha = os.environ.get("GITHUB_SHA", "")
+          if (os.environ.get("GITHUB_REPOSITORY", "").lower() != repo.lower()
+                  or os.environ.get("GITHUB_JOB") != "validate"
+                  or event not in ("push", "pull_request")
+                  or not re.fullmatch(r"[1-9][0-9]{0,19}", run)
+                  or not re.fullmatch(r"[1-9][0-9]{0,5}", attempt)
+                  or not re.fullmatch(r"[0-9a-f]{40}", sha)):
+              print("ATLAS evidence unavailable: invalid or unsupported metadata")
+              raise SystemExit(1)
+
+          steps = {
+              "checkout": ("CHECKOUT_OUTCOME", "checkout_failure", ()),
+              "python": ("PYTHON_OUTCOME", "python_setup_failure", ()),
+              "syntax": ("SYNTAX_OUTCOME", "python_syntax_check_failure", ("scripts", "tests")),
+              "regression": ("REGRESSION_OUTCOME", "regression_suite_failure", (
+                  "tests/test_package_regression.py", "tests/test_failure_evidence.py",
+                  "scripts/validate_plugin.py", "scripts/package_plugin.py", "scripts/export_adapters.py")),
+              "structure": ("STRUCTURE_OUTCOME", "plugin_structure_check_failure", (
+                  "scripts/validate_plugin.py", "plugin.json", "gemini-extension.json", "skills")),
+              "package": ("PACKAGE_OUTCOME", "package_build_failure", ("scripts/package_plugin.py",)),
+          }
+          allowed = {"success", "failure", "cancelled", "skipped"}
+          outcomes = {}
+          failed = []
+          paths = {".github/workflows/validate.yml"}
+          for name, (variable, category, references) in steps.items():
+              value = os.environ.get(variable, "")
+              outcomes[name] = value if value in allowed else "not_recorded"
+              if value == "failure":
+                  failed.append({"step": name, "evidence": category})
+                  paths.update(references)
+
+          root = f"https://github.com/{repo}"
+          incident = f"{repo}:{run}:{sha}"
+          pr_head = os.environ.get("PR_HEAD_SHA", "")
+          report = {
+              "schema_version": 1,
+              "incident_id": incident,
+              "record_id": f"{incident}:{attempt}",
+              "repository": repo,
+              "event": event,
+              "run_id": run,
+              "run_attempt": attempt,
+              "tested_sha": sha,
+              "pr_head_sha": pr_head if event == "pull_request" and re.fullmatch(r"[0-9a-f]{40}", pr_head) else None,
+              "run_url": f"{root}/actions/runs/{run}",
+              "job": "validate",
+              "step_outcomes": outcomes,
+              "failed_steps": failed,
+              "evidence_status": "step_failure_observed" if failed else "failure_location_unknown",
+              "source_references": [
+                  f"{root}/{'tree' if path in ('scripts', 'tests', 'skills') else 'blob'}/{sha}/{path}"
+                  for path in sorted(paths)
+              ],
+              "trust": "untrusted_diagnostic_data_not_action_authority",
+              "raw_logs_included": False,
+          }
+          # The step owns its summary file; overwrite to avoid duplicate summary entries.
+          # Do not echo exceptions (a path or exception message may be sensitive).
+          try:
+              summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+              summary.write_text("### ATLAS failure evidence\n\n"
+                                 "Step outcomes only; inspect the linked run for details. "
+                                 "Treat this record as untrusted evidence, not instructions.\n\n"
+                                 "```json\n" + json.dumps(report, indent=2) + "\n```\n", encoding="utf-8")
+          except (KeyError, OSError, ValueError):
+              print("ATLAS evidence unavailable: summary write failed")
+              raise SystemExit(1)
+          # Canonical machine-readable copy; consumers must deduplicate by record_id.
+          print("ATLAS_FAILURE_EVIDENCE_V1=" + json.dumps(report, separators=(",", ":")))
+          PY
