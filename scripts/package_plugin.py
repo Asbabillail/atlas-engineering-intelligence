@@ -3,6 +3,9 @@
 from pathlib import Path
 import json, subprocess, sys, zipfile
 root=Path(__file__).resolve().parents[1]
+skills=root/'skills'
+if (root/'plugin.json').is_symlink() or skills.is_symlink() or any(f.is_symlink() for f in skills.rglob('*')):
+    raise SystemExit('FAIL: symlink in package source')
 code=subprocess.call([sys.executable,str(root/'scripts/validate_plugin.py')])
 if code: sys.exit(code)
 manifest=json.loads((root/'plugin.json').read_text(encoding='utf-8'))

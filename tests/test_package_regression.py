@@ -160,5 +160,45 @@ class PackageRegressionTests(unittest.TestCase):
                     self.assertEqual(z.read(path), (self.root / "skills" / path).read_bytes())
 
 
+    def make_external_link(self, path):
+        # Only synthetic fixture data is used; the target is outside the project.
+        external = tempfile.TemporaryDirectory()
+        self.addCleanup(external.cleanup)
+        source = self.root / path
+        target = Path(external.name) / source.name
+        is_dir = source.is_dir()
+        shutil.move(str(source), str(target))
+        source.symlink_to(target, target_is_directory=is_dir)
+        self.assertTrue(source.is_symlink())
+        self.assertFalse(target.resolve().is_relative_to(self.root.resolve()))
+
+    def assert_symlink_rejected(self, script):
+        self.assertFalse((self.root / "dist").exists())
+        result = self.run_script(script)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL: symlink in package source", result.stdout + result.stderr)
+        self.assertFalse((self.root / "dist").exists())
+
+    def test_package_rejects_linked_manifest(self):
+        self.make_external_link("plugin.json")
+        self.assert_symlink_rejected("package_plugin.py")
+
+    def test_package_rejects_linked_skills_root(self):
+        self.make_external_link("skills")
+        self.assert_symlink_rejected("package_plugin.py")
+
+    def test_package_rejects_linked_reference(self):
+        self.make_external_link("skills/atlas-core/references/example.md")
+        self.assert_symlink_rejected("package_plugin.py")
+
+    def test_export_rejects_linked_skills_root(self):
+        self.make_external_link("skills")
+        self.assert_symlink_rejected("export_adapters.py")
+
+    def test_export_rejects_linked_reference(self):
+        self.make_external_link("skills/atlas-core/references/example.md")
+        self.assert_symlink_rejected("export_adapters.py")
+
+
 if __name__ == "__main__":
     unittest.main()

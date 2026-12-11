@@ -3,6 +3,9 @@
 from pathlib import Path
 import zipfile
 root=Path(__file__).resolve().parents[1]
+skills=root/'skills'
+if skills.is_symlink() or any(f.is_symlink() for f in skills.rglob('*')):
+    raise SystemExit('FAIL: symlink in package source')
 output=root/'dist'/'claude-skills'
 output.mkdir(parents=True,exist_ok=True)
 for file in sorted((root/'skills').glob('*/SKILL.md')):
