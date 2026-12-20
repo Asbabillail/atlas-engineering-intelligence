@@ -11,6 +11,8 @@ if code: sys.exit(code)
 manifest=json.loads((root/'plugin.json').read_text(encoding='utf-8'))
 name=manifest['name']; version=manifest['version']
 out=root/'dist'/f'{name}-v{version}.zip'
+if out.parent.is_symlink() or out.is_symlink():
+    raise SystemExit('FAIL: symlink in package output')
 out.parent.mkdir(exist_ok=True)
 files=[root/'plugin.json', *sorted((root/'skills').rglob('*'))]
 files=[f for f in files if f.is_file() and '__pycache__' not in f.parts]

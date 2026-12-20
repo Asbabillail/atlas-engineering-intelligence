@@ -200,5 +200,52 @@ class PackageRegressionTests(unittest.TestCase):
         self.assert_symlink_rejected("export_adapters.py")
 
 
+    def assert_linked_output_rejected(self, script, link_path, archive_path):
+        external = tempfile.TemporaryDirectory()
+        self.addCleanup(external.cleanup)
+        link = self.root / link_path
+        archive = self.root / archive_path
+        target = Path(external.name) / "target"
+        is_dir = link != archive
+        external_archive = target / archive.relative_to(link) if is_dir else target
+        external_archive.parent.mkdir(parents=True, exist_ok=True)
+        marker = b"Synthetic external file; must not be overwritten"
+        external_archive.write_bytes(marker)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target, target_is_directory=is_dir)
+
+        result = self.run_script(script)
+        self.assertTrue(external_archive.read_bytes() == marker,
+                        "external output sentinel was overwritten")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL: symlink in package output", result.stdout + result.stderr)
+        self.assertEqual(
+            [p for p in Path(external.name).rglob("*") if p.is_file()],
+            [external_archive],
+        )
+
+    def test_package_rejects_linked_output_directory(self):
+        self.assert_linked_output_rejected(
+            "package_plugin.py", "dist", f"dist/{NAME}-v{VERSION}.zip")
+
+    def test_package_rejects_linked_output_archive(self):
+        archive = f"dist/{NAME}-v{VERSION}.zip"
+        self.assert_linked_output_rejected("package_plugin.py", archive, archive)
+
+    def test_export_rejects_linked_dist_directory(self):
+        self.assert_linked_output_rejected(
+            "export_adapters.py", "dist", "dist/claude-skills/atlas-toolchain.zip")
+
+    def test_export_rejects_linked_adapter_directory(self):
+        self.assert_linked_output_rejected(
+            "export_adapters.py", "dist/claude-skills", "dist/claude-skills/atlas-toolchain.zip")
+
+    def test_export_rejects_linked_output_archive_before_writing_any(self):
+        archive = "dist/claude-skills/atlas-toolchain.zip"
+        self.assert_linked_output_rejected("export_adapters.py", archive, archive)
+        self.assertEqual(list((self.root / "dist/claude-skills").glob("*.zip")),
+                         [self.root / archive])
+
+
 if __name__ == "__main__":
     unittest.main()

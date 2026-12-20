@@ -7,8 +7,12 @@ skills=root/'skills'
 if skills.is_symlink() or any(f.is_symlink() for f in skills.rglob('*')):
     raise SystemExit('FAIL: symlink in package source')
 output=root/'dist'/'claude-skills'
+skill_files=sorted(skills.glob('*/SKILL.md'))
+if (output.parent.is_symlink() or output.is_symlink()
+        or any((output/f'{file.parent.name}.zip').is_symlink() for file in skill_files)):
+    raise SystemExit('FAIL: symlink in package output')
 output.mkdir(parents=True,exist_ok=True)
-for file in sorted((root/'skills').glob('*/SKILL.md')):
+for file in skill_files:
     parent=file.parent
     destination=output/f'{parent.name}.zip'
     with zipfile.ZipFile(destination,'w',zipfile.ZIP_DEFLATED) as z:
